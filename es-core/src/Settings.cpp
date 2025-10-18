@@ -262,6 +262,10 @@ void Settings::setDefaults()
     mBoolMap["InputSwapButtons"] = {false, false};
     mBoolMap["InputIgnoreKeyboard"] = {false, false};
     mBoolMap["InputDeviceNotifications"] = {true, true};
+    
+    // Game exit hotkey settings.
+    mBoolMap["GameExitHotkey"] = {true, true};
+    mStringMap["GameExitHotkeyCombo"] = {"L1+R1+Select", "L1+R1+Select"};
 
     // Game collection settings.
     mStringMap["CollectionSystemsAuto"] = {"", ""};
@@ -305,6 +309,11 @@ void Settings::setDefaults()
 #endif
 #if !defined(__ANDROID__)
     mBoolMap["RunInBackground"] = {false, false};
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    mBoolMap["EnableMangoHud"] = {false, false};
+    mStringMap["MangoHudPreset"] = {"off", "off"};
+    mStringMap["MangoHudCustomConfig"] = {"", ""};
 #endif
 #if defined(VIDEO_HW_DECODING)
     mBoolMap["VideoHardwareDecoding"] = {false, false};

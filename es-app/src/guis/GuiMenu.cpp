@@ -1576,6 +1576,53 @@ void GuiMenu::openInputDeviceOptions()
         }
     });
 
+    // Game exit hotkey enable/disable
+    auto gameExitHotkey = std::make_shared<SwitchComponent>();
+    gameExitHotkey->setState(Settings::getInstance()->getBool("GameExitHotkey"));
+    s->addWithLabel(_("ENABLE GAME EXIT HOTKEY"), gameExitHotkey);
+    s->addSaveFunc([gameExitHotkey, s] {
+        if (Settings::getInstance()->getBool("GameExitHotkey") != gameExitHotkey->getState()) {
+            Settings::getInstance()->setBool("GameExitHotkey", gameExitHotkey->getState());
+            s->setNeedsSaving();
+        }
+    });
+
+    // Game exit hotkey combination selector (button combinations only)
+    auto gameExitHotkeyCombo =
+        std::make_shared<OptionListComponent<std::string>>(_("GAME EXIT HOTKEY COMBINATION"), false);
+    std::string selectedCombo = Settings::getInstance()->getString("GameExitHotkeyCombo");
+    gameExitHotkeyCombo->add(_("L1 + R1 + SELECT"), "L1+R1+Select",
+                            selectedCombo == "L1+R1+Select");
+    gameExitHotkeyCombo->add(_("L1 + R1 + START"), "L1+R1+Start",
+                            selectedCombo == "L1+R1+Start");
+    gameExitHotkeyCombo->add(_("L1 + R1 + GUIDE"), "L1+R1+Guide",
+                            selectedCombo == "L1+R1+Guide");
+    gameExitHotkeyCombo->add(_("L1 + START + SELECT"), "L1+Start+Select",
+                            selectedCombo == "L1+Start+Select");
+    gameExitHotkeyCombo->add(_("L1 + START + GUIDE"), "L1+Start+Guide",
+                            selectedCombo == "L1+Start+Guide");
+    gameExitHotkeyCombo->add(_("L1 + SELECT + GUIDE"), "L1+Select+Guide",
+                            selectedCombo == "L1+Select+Guide");
+    gameExitHotkeyCombo->add(_("R1 + START + SELECT"), "R1+Start+Select",
+                            selectedCombo == "R1+Start+Select");
+    gameExitHotkeyCombo->add(_("R1 + START + GUIDE"), "R1+Start+Guide",
+                            selectedCombo == "R1+Start+Guide");
+    gameExitHotkeyCombo->add(_("R1 + SELECT + GUIDE"), "R1+Select+Guide",
+                            selectedCombo == "R1+Select+Guide");
+    gameExitHotkeyCombo->add(_("START + SELECT + GUIDE"), "Start+Select+Guide",
+                            selectedCombo == "Start+Select+Guide");
+    if (gameExitHotkeyCombo->getSelectedObjects().size() == 0)
+        gameExitHotkeyCombo->selectEntry(0);
+    
+    s->addWithLabel(_("GAME EXIT HOTKEY COMBINATION"), gameExitHotkeyCombo);
+    s->addSaveFunc([gameExitHotkeyCombo, s] {
+        if (gameExitHotkeyCombo->getSelected() != Settings::getInstance()->getString("GameExitHotkeyCombo")) {
+            Settings::getInstance()->setString("GameExitHotkeyCombo",
+                                             gameExitHotkeyCombo->getSelected());
+            s->setNeedsSaving();
+        }
+    });
+
     // Whether to ignore keyboard input (except the quit shortcut).
     auto inputIgnoreKeyboard = std::make_shared<SwitchComponent>();
     inputIgnoreKeyboard->setState(Settings::getInstance()->getBool("InputIgnoreKeyboard"));
@@ -1937,6 +1984,120 @@ void GuiMenu::openOtherOptions()
             s->setNeedsSaving();
         }
     });
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    auto enableMangoHud = std::make_shared<SwitchComponent>();
+    enableMangoHud->setState(Settings::getInstance()->getBool("EnableMangoHud"));
+    s->addWithLabel(_("ENABLE MANGOHUD"), enableMangoHud);
+    s->addSaveFunc([enableMangoHud, s] {
+        if (enableMangoHud->getState() != Settings::getInstance()->getBool("EnableMangoHud")) {
+            Settings::getInstance()->setBool("EnableMangoHud", enableMangoHud->getState());
+            s->setNeedsSaving();
+        }
+    });
+
+    auto mangoHudPreset =
+        std::make_shared<OptionListComponent<std::string>>(_("MANGOHUD PRESET"), false);
+    std::string selectedPreset {Settings::getInstance()->getString("MangoHudPreset")};
+    mangoHudPreset->add(_("OFF (USE SYSTEM CONFIG)"), "off", selectedPreset == "off");
+    mangoHudPreset->add(_("MINIMAL"), "minimal", selectedPreset == "minimal");
+    mangoHudPreset->add(_("STANDARD"), "standard", selectedPreset == "standard");
+    mangoHudPreset->add(_("DETAILED"), "detailed", selectedPreset == "detailed");
+    mangoHudPreset->add(_("CUSTOM"), "custom", selectedPreset == "custom");
+    if (mangoHudPreset->getSelectedObjects().size() == 0)
+        mangoHudPreset->selectEntry(0);
+    s->addWithLabel(_("MANGOHUD PRESET"), mangoHudPreset);
+    s->addSaveFunc([mangoHudPreset, s] {
+        if (mangoHudPreset->getSelected() !=
+            Settings::getInstance()->getString("MangoHudPreset")) {
+            Settings::getInstance()->setString("MangoHudPreset", mangoHudPreset->getSelected());
+            s->setNeedsSaving();
+        }
+    });
+
+    auto mangoHudCustomConfig = std::make_shared<TextComponent>(
+        "", Font::get(FONT_SIZE_MEDIUM), mMenuColorPrimary, ALIGN_RIGHT);
+    s->addEditableTextComponent(_("MANGOHUD CUSTOM CONFIG"), mangoHudCustomConfig,
+                                Settings::getInstance()->getString("MangoHudCustomConfig"));
+    mangoHudCustomConfig->setSize(0.0f, mangoHudCustomConfig->getFont()->getHeight());
+    s->addSaveFunc([mangoHudCustomConfig, s] {
+        if (mangoHudCustomConfig->getValue() !=
+            Settings::getInstance()->getString("MangoHudCustomConfig")) {
+            Settings::getInstance()->setString("MangoHudCustomConfig",
+                                               mangoHudCustomConfig->getValue());
+            s->setNeedsSaving();
+        }
+    });
+
+    if (!enableMangoHud->getState()) {
+        mangoHudPreset->setEnabled(false);
+        mangoHudPreset->setOpacity(DISABLED_OPACITY);
+        mangoHudPreset->getParent()
+            ->getChild(mangoHudPreset->getChildIndex() - 1)
+            ->setOpacity(DISABLED_OPACITY);
+        mangoHudCustomConfig->setEnabled(false);
+        mangoHudCustomConfig->setOpacity(DISABLED_OPACITY);
+        mangoHudCustomConfig->getParent()
+            ->getChild(mangoHudCustomConfig->getChildIndex() - 1)
+            ->setOpacity(DISABLED_OPACITY);
+    }
+    else if (selectedPreset != "custom") {
+        mangoHudCustomConfig->setEnabled(false);
+        mangoHudCustomConfig->setOpacity(DISABLED_OPACITY);
+        mangoHudCustomConfig->getParent()
+            ->getChild(mangoHudCustomConfig->getChildIndex() - 1)
+            ->setOpacity(DISABLED_OPACITY);
+    }
+
+    auto mangoHudPresetCallback = [mangoHudCustomConfig](const std::string& selected) {
+        if (selected == "custom") {
+            mangoHudCustomConfig->setEnabled(true);
+            mangoHudCustomConfig->setOpacity(1.0f);
+            mangoHudCustomConfig->getParent()
+                ->getChild(mangoHudCustomConfig->getChildIndex() - 1)
+                ->setOpacity(1.0f);
+        }
+        else {
+            mangoHudCustomConfig->setEnabled(false);
+            mangoHudCustomConfig->setOpacity(DISABLED_OPACITY);
+            mangoHudCustomConfig->getParent()
+                ->getChild(mangoHudCustomConfig->getChildIndex() - 1)
+                ->setOpacity(DISABLED_OPACITY);
+        }
+    };
+
+    auto enableMangoHudCallback = [mangoHudPreset, mangoHudCustomConfig]() {
+        if (mangoHudPreset->getEnabled()) {
+            mangoHudPreset->setEnabled(false);
+            mangoHudPreset->setOpacity(DISABLED_OPACITY);
+            mangoHudPreset->getParent()
+                ->getChild(mangoHudPreset->getChildIndex() - 1)
+                ->setOpacity(DISABLED_OPACITY);
+            mangoHudCustomConfig->setEnabled(false);
+            mangoHudCustomConfig->setOpacity(DISABLED_OPACITY);
+            mangoHudCustomConfig->getParent()
+                ->getChild(mangoHudCustomConfig->getChildIndex() - 1)
+                ->setOpacity(DISABLED_OPACITY);
+        }
+        else {
+            mangoHudPreset->setEnabled(true);
+            mangoHudPreset->setOpacity(1.0f);
+            mangoHudPreset->getParent()
+                ->getChild(mangoHudPreset->getChildIndex() - 1)
+                ->setOpacity(1.0f);
+            if (mangoHudPreset->getSelected() == "custom") {
+                mangoHudCustomConfig->setEnabled(true);
+                mangoHudCustomConfig->setOpacity(1.0f);
+                mangoHudCustomConfig->getParent()
+                    ->getChild(mangoHudCustomConfig->getChildIndex() - 1)
+                    ->setOpacity(1.0f);
+            }
+        }
+    };
+
+    mangoHudPreset->setCallback(mangoHudPresetCallback);
+    enableMangoHud->setCallback(enableMangoHudCallback);
 #endif
 
 #if defined(VIDEO_HW_DECODING)

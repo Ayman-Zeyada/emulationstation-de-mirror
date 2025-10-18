@@ -1970,7 +1970,7 @@ void FileData::launchGame()
         }
     }
 
-    std::vector<std::string> extraVariabels {"%EXTRA_", "%EXTRAARRAY_", "%EXTRAINTEGER_",
+std::vector<std::string> extraVariabels {"%EXTRA_", "%EXTRAARRAY_", "%EXTRAINTEGER_",
                                              "%EXTRABOOL_"};
 
     for (std::string variable : extraVariabels) {
@@ -2161,6 +2161,36 @@ void FileData::launchGame()
 #if defined(FLATPAK_BUILD)
     // Break out of the sandbox.
     command = "flatpak-spawn --host " + command;
+#endif
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (Settings::getInstance()->getBool("EnableMangoHud")) {
+        std::string mangoHudPreset {Settings::getInstance()->getString("MangoHudPreset")};
+        std::string mangoHudConfig;
+
+        if (mangoHudPreset == "minimal") {
+            mangoHudConfig = "fps,fps_only=1,position=top-right,font_size=24,background_alpha=0.5";
+        }
+        else if (mangoHudPreset == "standard") {
+            mangoHudConfig = "fps,gpu_stats,cpu_stats,cpu_temp,gpu_temp,ram,vram,position=top-left,"
+                            "font_size=24,background_alpha=0.5";
+        }
+        else if (mangoHudPreset == "detailed") {
+            mangoHudConfig = "full";
+        }
+        else if (mangoHudPreset == "custom") {
+            mangoHudConfig = Settings::getInstance()->getString("MangoHudCustomConfig");
+        }
+
+        if (!mangoHudConfig.empty()) {
+            command = "MANGOHUD=1 MANGOHUD_CONFIG=" + mangoHudConfig + " " + command;
+            LOG(LogInfo) << "MangoHud enabled with config: " << mangoHudConfig;
+        }
+        else {
+            command = "MANGOHUD=1 " + command;
+            LOG(LogInfo) << "MangoHud enabled using system configuration";
+        }
+    }
 #endif
 
     // Flush the log buffer to es_log.txt, otherwise game launch logging will only be written

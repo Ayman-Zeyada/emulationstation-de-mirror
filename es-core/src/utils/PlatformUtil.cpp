@@ -11,6 +11,10 @@
 #endif
 
 #include "utils/PlatformUtil.h"
+#include "../GameHotkeyManager.h"
+#if defined(__linux__)
+#include "../LinuxInputMonitor.h"
+#endif
 
 #include "InputManager.h"
 #include "Log.h"
@@ -26,14 +30,19 @@
 
 #if !defined(_WIN64)
 #include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
 #endif
 
 #if defined(__HAIKU__)
 #include <sys/time.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <fcntl.h>
+#include <functional>
+#include <vector>
 
 namespace Utils
 {
@@ -159,12 +168,71 @@ namespace Utils
 #endif
         }
 
+#if !defined(_WIN64)
+        // Helper function to escape regex special characters for pgrep
+        std::string escapeRegex(const std::string& str)
+        {
+            std::string escaped;
+            for (char c : str) {
+                // Escape regex special characters
+                if (c == '\\' || c == '.' || c == '*' || c == '[' || c == ']' ||
+                    c == '^' || c == '$' || c == '+' || c == '?' || c == '(' ||
+                    c == ')' || c == '{' || c == '}' || c == '|') {
+                    escaped += '\\';
+                }
+                escaped += c;
+            }
+            return escaped;
+        }
+
+        // Helper function to get all child PIDs of a parent process
+        std::vector<pid_t> getChildProcesses(pid_t parentPid)
+        {
+            std::vector<pid_t> children;
+            std::string command = "pgrep -P " + std::to_string(parentPid);
+
+            FILE* pipe = popen(command.c_str(), "r");
+            if (pipe) {
+                char buffer[128];
+                while (fgets(buffer, sizeof(buffer), pipe)) {
+                    pid_t childPid = std::atoi(buffer);
+                    if (childPid > 0) {
+                        children.push_back(childPid);
+                    }
+                }
+                pclose(pipe);
+            }
+
+            return children;
+        }
+
+        // Recursively kill an entire process tree
+        void killProcessTree(pid_t pid, bool force)
+        {
+            // First, recursively kill all children
+            std::vector<pid_t> children = getChildProcesses(pid);
+            for (pid_t child : children) {
+                killProcessTree(child, force);
+            }
+
+            // Then kill this process
+            int signal = force ? SIGKILL : SIGTERM;
+            if (kill(pid, 0) == 0) {  // Check if process exists
+                LOG(LogInfo) << "Sending " << (force ? "SIGKILL" : "SIGTERM")
+                             << " to PID: " << pid;
+                kill(pid, signal);
+            }
+        }
+#endif
+
         int launchGameUnix(const std::string& cmd_utf8,
                            const std::string& startDirectory,
                            bool runInBackground)
         {
 #if defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__)
             std::string command = std::string(cmd_utf8) + " 2>&1 &";
+
+            LOG(LogInfo) << "launchGameUnix: runInBackground = " << (runInBackground ? "true" : "false");
 
             // Launching games while keeping ES-DE running in the background is very crude as for
             // instance no output from the command is captured and no real error handling is
@@ -186,12 +254,217 @@ namespace Utils
             std::array<char, 128> buffer {};
             std::string commandOutput;
             int returnValue;
+            bool gameExitRequested = false;
 
             if (startDirectory != "")
                 command = "cd " + startDirectory + " && " + command;
 
+            // Setup game exit callback for hotkey manager
+            auto exitCallback = [&gameExitRequested, cmd_utf8]() {
+                gameExitRequested = true;
+                LOG(LogInfo) << "Game exit requested via hotkey, terminating game";
+
+                // Extract the command/script name from the launch command
+                LOG(LogInfo) << "Original command: " << cmd_utf8;
+
+                // First, unescape the entire command (remove shell escape backslashes)
+                std::string unescapedCmd;
+                for (size_t i = 0; i < cmd_utf8.length(); ++i) {
+                    if (cmd_utf8[i] == '\\' && i + 1 < cmd_utf8.length()) {
+                        // Skip the backslash, keep the next character
+                        ++i;
+                        unescapedCmd += cmd_utf8[i];
+                    } else {
+                        unescapedCmd += cmd_utf8[i];
+                    }
+                }
+                LOG(LogInfo) << "After unescaping: " << unescapedCmd;
+
+                std::string cmdAfterEnvVars = unescapedCmd;
+                while (!cmdAfterEnvVars.empty()) {
+                    size_t firstSpace = cmdAfterEnvVars.find(' ');
+                    if (firstSpace == std::string::npos)
+                        break;
+
+                    std::string firstWord = cmdAfterEnvVars.substr(0, firstSpace);
+                    if (firstWord.find('=') != std::string::npos && firstWord[0] != '/') {
+                        cmdAfterEnvVars = cmdAfterEnvVars.substr(firstSpace + 1);
+                        size_t nonSpace = cmdAfterEnvVars.find_first_not_of(" \t");
+                        if (nonSpace != std::string::npos) {
+                            cmdAfterEnvVars = cmdAfterEnvVars.substr(nonSpace);
+                        }
+                        LOG(LogInfo) << "Skipped environment variable, remaining: " << cmdAfterEnvVars;
+                    } else {
+                        break;
+                    }
+                }
+                LOG(LogInfo) << "After skipping env vars: " << cmdAfterEnvVars;
+
+                std::string cmdToKill;
+                size_t firstSpace = cmdAfterEnvVars.find(' ');
+                if (firstSpace != std::string::npos) {
+                    cmdToKill = cmdAfterEnvVars.substr(0, firstSpace);
+                } else {
+                    cmdToKill = cmdAfterEnvVars;
+                }
+                LOG(LogInfo) << "After extracting first word: '" << cmdToKill << "'";
+
+                size_t lastSlash = cmdToKill.find_last_of('/');
+                if (lastSlash != std::string::npos) {
+                    cmdToKill = cmdToKill.substr(lastSlash + 1);
+                }
+                LOG(LogInfo) << "After extracting basename: '" << cmdToKill << "'";
+
+                if (cmdToKill == "bash" || cmdToKill == "sh" || cmdToKill == "zsh" ||
+                    cmdToKill == "fish" || cmdToKill == "dash") {
+                    size_t shellEnd = cmdAfterEnvVars.find(' ');
+                    if (shellEnd != std::string::npos) {
+                        std::string remaining = cmdAfterEnvVars.substr(shellEnd + 1);
+                        size_t scriptStart = remaining.find_first_not_of(" \t");
+                        if (scriptStart != std::string::npos) {
+                            remaining = remaining.substr(scriptStart);
+                            size_t scriptEnd = remaining.find(' ');
+                            std::string scriptPath = (scriptEnd != std::string::npos) ?
+                                                     remaining.substr(0, scriptEnd) : remaining;
+
+                            lastSlash = scriptPath.find_last_of('/');
+                            if (lastSlash != std::string::npos) {
+                                cmdToKill = scriptPath.substr(lastSlash + 1);
+                            } else if (!scriptPath.empty()) {
+                                cmdToKill = scriptPath;
+                            }
+                        }
+                    }
+                }
+
+                cmdToKill.erase(std::remove(cmdToKill.begin(), cmdToKill.end(), '"'), cmdToKill.end());
+                cmdToKill.erase(std::remove(cmdToKill.begin(), cmdToKill.end(), '\''), cmdToKill.end());
+                LOG(LogInfo) << "After removing quotes: '" << cmdToKill << "'";
+
+                std::vector<std::string> scriptExtensions = {".sh", ".bash", ".py", ".pl", ".rb"};
+                for (const auto& ext : scriptExtensions) {
+                    if (cmdToKill.length() > ext.length() &&
+                        cmdToKill.substr(cmdToKill.length() - ext.length()) == ext) {
+                        cmdToKill = cmdToKill.substr(0, cmdToKill.length() - ext.length());
+                        LOG(LogInfo) << "Stripped extension " << ext;
+                        break;
+                    }
+                }
+                LOG(LogInfo) << "After stripping extensions: '" << cmdToKill << "'";
+
+                size_t coreNameEnd = cmdToKill.find_first_of(" -(");
+                if (coreNameEnd != std::string::npos) {
+                    LOG(LogInfo) << "Found core name delimiter at position " << coreNameEnd;
+                    cmdToKill = cmdToKill.substr(0, coreNameEnd);
+                }
+                LOG(LogInfo) << "After extracting core name: '" << cmdToKill << "'";
+
+                std::string cmdToKillBase = cmdToKill;
+                size_t appImagePos = cmdToKillBase.find(".AppImage");
+                if (appImagePos != std::string::npos) {
+                    cmdToKillBase = cmdToKillBase.substr(0, appImagePos);
+                }
+
+                LOG(LogInfo) << "Killing processes matching: " << cmdToKill;
+                if (cmdToKillBase != cmdToKill) {
+                    LOG(LogInfo) << "Also searching for AppImage base name: " << cmdToKillBase;
+                }
+
+                std::vector<pid_t> matchingPids;
+                pid_t myPid = getpid();
+
+                if (!cmdToKill.empty()) {
+                    std::string escapedCmd = escapeRegex(cmdToKill);
+                    std::string findCmd = "pgrep -f '" + escapedCmd + "'";
+                    LOG(LogInfo) << "Running command: " << findCmd;
+                    FILE* pipe = popen(findCmd.c_str(), "r");
+                    if (pipe) {
+                        char buffer[128];
+                        while (fgets(buffer, sizeof(buffer), pipe)) {
+                            pid_t pid = std::atoi(buffer);
+                            LOG(LogInfo) << "pgrep returned PID: " << pid << " (myPid=" << myPid << ")";
+                            if (pid > 0 && pid != myPid) {
+                                matchingPids.push_back(pid);
+                                LOG(LogInfo) << "Added PID " << pid << " to kill list";
+                            } else {
+                                LOG(LogInfo) << "Skipped PID " << pid << " (same as ES-DE or invalid)";
+                            }
+                        }
+                        pclose(pipe);
+                    } else {
+                        LOG(LogWarning) << "Failed to execute pgrep command";
+                    }
+                }
+
+                if (!cmdToKillBase.empty() && cmdToKillBase != cmdToKill) {
+                    std::string escapedBase = escapeRegex(cmdToKillBase);
+                    std::string findCmd = "pgrep -f '" + escapedBase + "'";
+                    FILE* pipe = popen(findCmd.c_str(), "r");
+                    if (pipe) {
+                        char buffer[128];
+                        while (fgets(buffer, sizeof(buffer), pipe)) {
+                            pid_t pid = std::atoi(buffer);
+                            if (pid > 0 && pid != myPid &&
+                                std::find(matchingPids.begin(), matchingPids.end(), pid) == matchingPids.end()) {
+                                matchingPids.push_back(pid);
+                            }
+                        }
+                        pclose(pipe);
+                    }
+                }
+
+                LOG(LogInfo) << "Found " << matchingPids.size() << " process(es) matching " << cmdToKill;
+
+                std::vector<pid_t> allPidsToKill;
+                for (pid_t pid : matchingPids) {
+                    allPidsToKill.push_back(pid);
+
+                    std::function<void(pid_t)> collectDescendants = [&](pid_t parent) {
+                        std::vector<pid_t> children = getChildProcesses(parent);
+                        for (pid_t child : children) {
+                            allPidsToKill.push_back(child);
+                            collectDescendants(child);  // Recurse
+                        }
+                    };
+                    collectDescendants(pid);
+                }
+
+                LOG(LogInfo) << "Total PIDs to kill (including descendants): " << allPidsToKill.size();
+
+                for (pid_t pid : allPidsToKill) {
+                    if (kill(pid, 0) == 0) {  // Check if exists
+                        LOG(LogInfo) << "Sending SIGTERM to PID: " << pid;
+                        kill(pid, SIGTERM);
+                    }
+                }
+
+                usleep(500000);  // 500ms
+
+                for (pid_t pid : allPidsToKill) {
+                    if (kill(pid, 0) == 0) {  // Check if still exists
+                        LOG(LogInfo) << "Force killing PID: " << pid;
+                        kill(pid, SIGKILL);
+                    }
+                }
+
+                std::vector<pid_t> children = getChildProcesses(myPid);
+                for (pid_t child : children) {
+                    killProcessTree(child, true);
+                }
+            };
+            
+            GameHotkeyManager::getInstance().setGameExitCallback(exitCallback);
+            
+#if defined(__linux__)
+            LinuxInputMonitor::getInstance().start(exitCallback);
+#endif
+
             if (!(commandPipe = reinterpret_cast<FILE*>(popen(command.c_str(), "r")))) {
                 LOG(LogError) << "Couldn't open pipe to command";
+                GameHotkeyManager::getInstance().reset();
+#if defined(__linux__)
+                LinuxInputMonitor::getInstance().stop();
+#endif
                 return -1;
             }
 
@@ -209,6 +482,7 @@ namespace Utils
             // We're not completely suspended when launching a game, instead we'll continue to
             // poll events. As part of this we'll handle adding and removal of controllers, all
             // other events are discarded.
+            LOG(LogInfo) << "PlatformUtil: Entering event loop while game is running";
             while (true) {
                 // Check if pipe is available for reading.
                 if (select(fd + 1, &readfds, nullptr, nullptr, &timeout) != 0) {
@@ -222,14 +496,43 @@ namespace Utils
                 timeout.tv_sec = 0;
                 timeout.tv_usec = 10000;
                 // Drop all events except those for adding and removing controllers.
+                // Also process controller button events for hotkey detection.
                 while (SDL_PollEvent(&event)) {
+                    LOG(LogInfo) << "PlatformUtil: Received SDL event type: " << event.type;
                     if (event.type == SDL_CONTROLLERDEVICEADDED ||
-                        event.type == SDL_CONTROLLERDEVICEREMOVED)
+                        event.type == SDL_CONTROLLERDEVICEREMOVED) {
                         InputManager::getInstance().parseEvent(event);
+                    }
+                    else if (event.type == SDL_CONTROLLERBUTTONDOWN ||
+                             event.type == SDL_CONTROLLERBUTTONUP ||
+                             event.type == SDL_CONTROLLERAXISMOTION) {
+                        // Process hotkey events for game exit
+                        LOG(LogInfo) << "PlatformUtil: Passing controller event " << event.type << " to hotkey manager";
+                        GameHotkeyManager::getInstance().processControllerEvent(event);
+                    }
+                    else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+                        // Also handle keyboard events for hotkey (fallback when controllers are grabbed)
+                        LOG(LogInfo) << "PlatformUtil: Passing keyboard event " << event.type << " to hotkey manager";
+                        GameHotkeyManager::getInstance().processControllerEvent(event);
+                    }
+                }
+                
+                // Check if game exit was requested via hotkey
+                if (gameExitRequested) {
+                    LOG(LogInfo) << "Game exit requested via hotkey, terminating";
+                    break;
                 }
             }
 
             returnValue = pclose(commandPipe);
+            
+            // Reset hotkey manager
+            GameHotkeyManager::getInstance().reset();
+            
+#if defined(__linux__)
+            // Stop Linux input monitoring
+            LinuxInputMonitor::getInstance().stop();
+#endif
 
 #if defined(RASPBERRY_PI)
             // Hack to avoid that the application window occasionally loses focus when returning
